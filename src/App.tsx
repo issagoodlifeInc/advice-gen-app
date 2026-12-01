@@ -43,6 +43,7 @@ const I18N: Record<
     toastShared: string;
     toastBackendDown: string;
     noteShowingEn: string;
+    noteTranslationUnavailable: string;
     noteCached: (id: number) => string;
     soon: string;
     footerNote: string;
@@ -74,6 +75,7 @@ const I18N: Record<
       "Favourites need the backend running — start the server (see server/README.md).",
     noteShowingEn:
       "Translating to Kiswahili… if it can't be reached, English (the source) stays shown.",
+    noteTranslationUnavailable: "Kiswahili translation is unavailable. Showing the original English.",
     noteCached: (id) =>
       `Kiswahili · Auto-translated and cached for Advice #${id} — it won't be re-translated.`,
     soon: "Draft",
@@ -106,6 +108,7 @@ const I18N: Record<
       "Vipendwa vinahitaji seva — anza seva (angalia server/README.md).",
     noteShowingEn:
       "Inatafsiriwa kwa Kiswahili… isipowezekana, Kiingereza (chanzo) kitaendelea kuonyeshwa.",
+    noteTranslationUnavailable: "Tafsiri ya Kiswahili haipatikani. Inaonyesha ushauri wa asili kwa Kiingereza.",
     noteCached: (id) =>
       `Kiswahili · Imetafsiriwa kiotomatiki na kuhifadhiwa kwa Ushauri #${id} — haitatafsiriwa tena.`,
     soon: "Rasimu",
@@ -130,7 +133,8 @@ export default function App() {
 
   // Swahili cache, keyed by Advice #ID — seeded, then filled by
   // auto-translation. The same ID is never re-translated.
-  const swCacheRef = useRef<Record<number, string>>({ ...SW_SEED_CACHE });
+  const [swCache, setSwCache] = useState(SW_SEED_CACHE);
+  const [failedTranslationId, setFailedTranslationId] = useState<number | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
 
   const t = I18N[lang];
@@ -142,35 +146,44 @@ export default function App() {
   }, []);
 
   const swFor = useCallback((slip: AdviceSlip): string | null => {
-    return swCacheRef.current[slip.id] ?? null;
-  }, []);
+    return swCache[slip.id] ?? null;
+  }, [swCache]);
 
   // Automatic Swahili translation via MyMemory, cached by advice ID.
-  const tryTranslate = useCallback((slip: AdviceSlip) => {
-    if (swCacheRef.current[slip.id]) return; // cache hit — do not re-translate
+  useEffect(() => {
+    if (lang !== "sw" || !current || swFor(current)) return;
+    const slip = current;
+    const controller = new AbortController();
+    setFailedTranslationId(null);
     const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
       slip.advice,
     )}&langpair=en|sw`;
     axios
-      .get(url, { timeout: 4500 })
+      .get(url, { timeout: 4500, signal: controller.signal })
       .then((res) => {
-        const txt: string | undefined = res.data?.responseData?.translatedText;
+        if (controller.signal.aborted) return;
+        const translatedText = res.data?.responseData?.translatedText;
+        const txt = typeof translatedText === "string" ? translatedText.trim() : "";
         // MyMemory's free quota is shared per IP: when it runs out it
         // returns a "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE
         // TRANSLATIONS" message instead of a translation. Never cache
         // that as if it were Swahili — keep the English fallback instead.
         if (
           txt &&
-          txt.toLowerCase() !== slip.advice.toLowerCase() &&
+          Number(res.data?.responseStatus) === 200 &&
+          txt.toLowerCase() !== slip.advice.trim().toLowerCase() &&
           !/MYMEMORY WARNING/i.test(txt)
         ) {
-          swCacheRef.current[slip.id] = txt;
+          setSwCache((cache) => ({ ...cache, [slip.id]: txt }));
+        } else {
+          setFailedTranslationId(slip.id);
         }
       })
       .catch(() => {
-        // Keep the English fallback note; nothing else to do.
+        if (!controller.signal.aborted) setFailedTranslationId(slip.id);
       });
-  }, []);
+    return () => controller.abort();
+  }, [current, lang, swFor]);
 
   const fetchOnce = useCallback(async (): Promise<AdviceSlip> => {
     const res = await axios.get<{ slip: AdviceSlip }>(API_URL, {
@@ -197,7 +210,6 @@ export default function App() {
         setLastId(slip.id);
         setIsOfflineExample(false);
         setIsLoading(false);
-        if (lang === "sw") tryTranslate({ id: slip.id, advice: slip.advice });
       } catch {
         setIsLoading(false);
         if (!current) {
@@ -220,7 +232,7 @@ export default function App() {
         );
       }
     },
-    [current, fetchOnce, lang, lastId, tryTranslate],
+    [current, fetchOnce, lang, lastId],
   );
 
   // Load favourites from the backend on first render.
@@ -321,7 +333,6 @@ export default function App() {
   const switchLang = (next: Language) => {
     if (next === lang) return;
     setLang(next);
-    if (next === "sw" && current) tryTranslate(current);
   };
 
   const kalenjinDraft = KALENJIN_DRAFTS[0];
@@ -392,7 +403,7 @@ export default function App() {
           >
             {current &&
               (displayed?.fallback
-                ? t.noteShowingEn
+                ? (failedTranslationId === current.id ? t.noteTranslationUnavailable : t.noteShowingEn)
                 : t.noteCached(current.id))}
           </p>
           <p className={`offline-note${isOfflineExample ? " show" : ""}`}>

@@ -21,7 +21,7 @@ const { DatabaseSync } = require("node:sqlite");
 const express = require("express");
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 5001;
-const DB_PATH = path.join(__dirname, "favourites.db");
+const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, "favourites.db");
 
 const db = new DatabaseSync(DB_PATH);
 db.exec(`
